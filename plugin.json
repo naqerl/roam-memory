@@ -1,0 +1,8 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "naqerl.memory",
+	"version": "0.1.0",
+	"title": "Memory",
+	"description": "Persistent recursive summary memory for a conversation, with an ordered view injected into the prompt.",
+	"icon": "memory"
+}
