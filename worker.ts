@@ -5,7 +5,10 @@
 // Capture runs after every answered run: the MemoryTask scans the conversation's committed raw history into the
 // plugin's server store, then builds at most MAX_NODES_PER_RUN summaries with the conversation's own model (reasoning
 // off). The prompt section renders the current ordered view before every request, so a compaction never loses the
-// thread. `refresh` runs the same capture and summary pass on demand inside a run.
+// thread. Once the memory holds messages, the `beforeRequest` hook rewrites that request's messages to the merged
+// system prompt and the current turn (plus the previous exchange while it fits a cap), so the model reads the view
+// instead of the whole growing raw transcript; the stored transcript is untouched. `refresh` runs the same capture
+// and summary pass on demand inside a run.
 
 import {
 	agentKind,
@@ -48,6 +51,7 @@ import {
 import { MEMORY_SWITCHES, MemoryToolsKind } from "./contract.ts";
 import { DateAnswer, MemoryStore, RefreshAnswer, ViewAnswer, ZoomAnswer } from "./own.ts";
 import { memoryPlugin } from "./plugin.ts";
+import { memoryRequestMessages } from "./request.ts";
 import type { CompleteSummary, ReplyPart, SummaryReply } from "./summarize.ts";
 import { PAGE_SIZE, type StoreClient, syncAndSummarize, type TranscriptClient } from "./sync.ts";
 import { BLOCK, DEFAULT_VIEW_CHARS, MAX_VIEW_CHARS, PAGE_CHARS, PROMPT_VIEW_CHARS, RECENT } from "./tree.ts";
@@ -126,7 +130,7 @@ export const MemoryTask = defineTask<null, { phase: "work" }, null>({
 		runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
 });
 
-/** The always-installed extension: the prompt section, the task and its after-run hook. */
+/** The always-installed extension: the prompt section, the task and its hooks (request context, after-run task). */
 function agentExtension() {
 	return defineExtension({
 		name: memoryPlugin.id("agent"),
@@ -134,6 +138,18 @@ function agentExtension() {
 		tasks: [MemoryTask],
 		hooks: [
 			hook(GenerationTask, {
+				// Applies to that request only (Durable keeps the stored entries as they are): when memory has captured
+				// messages, the model gets the merged system prompt and the current turn instead of the whole transcript.
+				beforeRequest: async (request, api, context) => {
+					const conversation = conversationKey(api.conversationId);
+					const state = await chord(async (ctx) => {
+						const ref = await ctx.get(MemoryStore, {});
+						return ref.status({ conversation }, ctx);
+					}, context);
+					if (state.messageCount === 0) return undefined;
+					const messages = memoryRequestMessages(request.messages);
+					return messages === undefined ? undefined : { messages };
+				},
 				afterRun: async () => ({ tasks: [hookTask(MemoryTask, null)] }),
 			}),
 		],

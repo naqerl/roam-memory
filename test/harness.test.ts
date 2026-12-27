@@ -302,3 +302,35 @@ it("records a summarizer failure in lastError and clears it with refresh", async
 	assert.equal(parsed.after.lines[0]!.text, "Recovered summary.");
 	assert.match(parsed.after.text, /^0\+8\|Recovered summary\./);
 });
+
+it("sends the memory view and only the current turn once memory holds messages", async () => {
+	// First exchange: a large tool result, answered; before memory holds anything the request is unchanged.
+	h.respond([toolCall(`return "${"x".repeat(20_000)}";`), textAnswer("Answer one.")]);
+	assert.equal((await h.ask("Question one.", context)).status, "done");
+	await idle();
+	assert.equal(h.results().length, 1, "with empty memory the request keeps its history");
+
+	// Second exchange: memory holds the first one, and its exchange is over the cap, so only the new question is sent.
+	h.respond([textAnswer("Answer two.")]);
+	assert.equal((await h.ask("Question two.", context)).status, "done");
+	await idle();
+	assert.equal(h.results().length, 0, "the old raw exchange is not sent");
+	const memory = h.sections().get("memory") ?? "";
+	assert.match(memory, /Question one\./);
+	assert.match(memory, /Answer one\./);
+
+	// Third exchange: the current turn's tool call and result are sent; the old history is not.
+	const script = `const view = await tools.${TOOLS}__view({}); return view;`;
+	h.respond([toolCall(script), textAnswer("Answer three.")]);
+	assert.equal((await h.ask("Question three.", context)).status, "done");
+	await idle();
+	assert.equal(h.results().length, 1, "the current turn's tool result is sent");
+	assert.equal(h.results()[0]!.tool, "codemode");
+	assert.match(h.sections().get("memory") ?? "", /Question two\./);
+
+	// Fourth exchange: the small third exchange is the previous exchange and fits the cap, so it is kept.
+	h.respond([textAnswer("Answer four.")]);
+	assert.equal((await h.ask("Question four.", context)).status, "done");
+	await idle();
+	assert.equal(h.results().length, 1, "a previous exchange under the cap is kept");
+});
